@@ -60,6 +60,8 @@ echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward > /dev/null
 # ============================================
 # Use a separate control interface directory (-C) to avoid conflicting
 # with NetworkManager's own wpa_supplicant instance.
+
+# 如果这里输出失败，关闭networkManager后再尝试，后面再开启
 echo "[INFO] Starting dedicated wpa_supplicant for P2P..."
 sudo wpa_supplicant -i ${IFACE} \
     -c Ubuntu22.04_conf/wpa_supplicant.conf \
