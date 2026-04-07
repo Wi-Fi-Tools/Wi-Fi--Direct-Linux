@@ -62,6 +62,7 @@ echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward > /dev/null
 # with NetworkManager's own wpa_supplicant instance.
 
 # 如果这里输出失败，关闭networkManager后再尝试，后面再开启
+sudo systemctl stop NetworkManager
 echo "[INFO] Starting dedicated wpa_supplicant for P2P..."
 sudo wpa_supplicant -i ${IFACE} \
     -c Ubuntu22.04_conf/wpa_supplicant.conf \
@@ -123,3 +124,6 @@ echo " Wi-Fi Direct GO is running!"
 echo " Normal Wi-Fi (managed by NetworkManager) is NOT affected."
 echo " Waiting for client connections..."
 echo "============================================"
+
+# 连接建立后，重启networkManager，恢复正常Wi-Fi连接
+sudo systemctl start NetworkManager
