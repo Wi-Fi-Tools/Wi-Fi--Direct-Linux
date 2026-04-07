@@ -87,3 +87,19 @@ sudo wpa_supplicant -i ${IFACE} \                                               
     -B
 ```
 之前先关闭了NetworkManager，执行成功后再恢复，但是不符合业务逻辑
+
+## 问题根因分析
+
+根本原因：**NetworkManager 自身运行了一个 wpa_supplicant 实例**来管理 `wlp0s20f3` 接口。脚本尝试在同一个物理接口上启动第二个 wpa_supplicant 时，两个进程争抢同一个 nl80211 接口，导致冲突。
+
+- `Match already configured` = NetworkManager 的 wpa_supplicant 已注册了 nl80211 match 规则
+- `Could not set interface UP` = P2P 虚拟设备无法启动，底层接口被占用
+- `ignore-p2p.conf` 只让 NM 不管理 `p2p-*` 接口，但 NM 仍通过自己的 wpa_supplicant 控制底层物理接口
+
+## 解决方案
+
+**复用 NetworkManager 已有的 wpa_supplicant 实例**，不再启动第二个 wpa_supplicant。
+
+通过 `wpa_cli -p /var/run/wpa_supplicant -i wlp0s20f3` 直接向 NM 的 wpa_supplicant 发送 P2P 命令（如 `p2p_group_add`），避免两个 wpa_supplicant 实例冲突。
+
+已更新 `p2p.sh` 脚本实现此方案。

@@ -4,8 +4,14 @@
 # Wi-Fi Direct P2P Group Owner script for Ubuntu 22.04
 # This script creates a P2P group as GO while keeping normal Wi-Fi working.
 #
+# Key Approach:
+#   Instead of starting a second wpa_supplicant (which conflicts with
+#   NetworkManager's instance), we REUSE the existing wpa_supplicant
+#   that NetworkManager already runs. We send P2P commands directly
+#   to it via wpa_cli.
+#
 # Prerequisites:
-#   - /etc/wpa_supplicant/wpa_supplicant.conf configured
+#   - /etc/wpa_supplicant/wpa_supplicant.conf configured with P2P settings
 #   - /etc/udhcpd.conf configured (or use the local one)
 #   - Run: sudo cp Ubuntu22.04_conf/ignore-p2p.conf /etc/NetworkManager/conf.d/
 #     then: sudo systemctl restart NetworkManager
@@ -15,7 +21,9 @@
 IFACE="wlp0s20f3"  # <-- Change to your interface name
 P2P_IFACE="p2p-${IFACE}-0"
 STATIC_IP="192.168.49.1"
-WPA_CTRL_DIR="/var/run/wpa_supplicant_p2p"
+
+# NetworkManager's wpa_supplicant control interface directory
+NM_WPA_CTRL_DIR="/var/run/wpa_supplicant"
 
 # ============================================
 # Step 0: Ensure NetworkManager ignores P2P interfaces
@@ -30,55 +38,67 @@ if [ ! -f "${IGNORE_P2P_CONF}" ]; then
 fi
 
 # ============================================
-# Step 1: Clean up existing P2P processes
+# Step 1: Check that NetworkManager's wpa_supplicant is running
 # ============================================
-echo "[INFO] Cleaning up existing P2P processes..."
+echo "[INFO] Checking for existing wpa_supplicant instance..."
+if [ ! -S "${NM_WPA_CTRL_DIR}/${IFACE}" ]; then
+    echo "[ERROR] No wpa_supplicant control socket found at ${NM_WPA_CTRL_DIR}/${IFACE}"
+    echo "[ERROR] Make sure NetworkManager is running and managing ${IFACE}."
+    echo "[INFO] Trying to find wpa_supplicant socket..."
+    find /var/run -name "${IFACE}" -type s 2>/dev/null
+    exit 1
+fi
+echo "[OK] Found wpa_supplicant control socket at ${NM_WPA_CTRL_DIR}/${IFACE}"
+
+# ============================================
+# Step 2: Clean up existing P2P group (if any)
+# ============================================
+echo "[INFO] Cleaning up existing P2P state..."
 sudo killall udhcpd 2>/dev/null
 
-# Only terminate our dedicated P2P wpa_supplicant (not NetworkManager's)
-if [ -S "${WPA_CTRL_DIR}/${IFACE}" ]; then
-    sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${IFACE} terminate 2>/dev/null
-    sleep 1
+# Remove any existing P2P group
+if ip link show ${P2P_IFACE} > /dev/null 2>&1; then
+    echo "[INFO] Removing existing P2P group on ${P2P_IFACE}..."
+    sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} p2p_group_remove ${P2P_IFACE}
+    sleep 2
 fi
-if [ -S "${WPA_CTRL_DIR}/${P2P_IFACE}" ]; then
-    sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${P2P_IFACE} terminate 2>/dev/null
-    sleep 1
-fi
-
-# Clean up stale control interface directory
-sudo rm -rf ${WPA_CTRL_DIR}
-sleep 1
 
 # ============================================
-# Step 2: Enable IP forwarding
+# Step 3: Configure P2P parameters via wpa_cli
+# ============================================
+echo "[INFO] Configuring P2P parameters..."
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} set device_name "DIRECT-Linux-CJJ"
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} set device_type "1-0050F204-1"
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} set p2p_go_intent 15
+
+# ============================================
+# Step 4: Enable IP forwarding
 # ============================================
 echo "[INFO] Enabling IP forwarding..."
 echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward > /dev/null
 
 # ============================================
-# Step 3: Start a dedicated wpa_supplicant for P2P
-# ============================================
-# Use a separate control interface directory (-C) to avoid conflicting
-# with NetworkManager's own wpa_supplicant instance.
-
-# 如果这里输出失败，关闭networkManager后再尝试，后面再开启
-echo "[INFO] Starting dedicated wpa_supplicant for P2P..."
-sudo wpa_supplicant -i ${IFACE} \
-    -c Ubuntu22.04_conf/wpa_supplicant.conf \
-    -D nl80211 \
-    -C ${WPA_CTRL_DIR} \
-    -B
-
-sleep 1
-
-# ============================================
-# Step 4: Create P2P Group (become autonomous GO)
+# Step 5: Create P2P Group (become autonomous GO)
 # ============================================
 echo "[INFO] Creating P2P Group as GO..."
-sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${IFACE} p2p_group_add
+RESULT=$(sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} p2p_group_add)
+echo "[INFO] p2p_group_add result: ${RESULT}"
+
+if echo "${RESULT}" | grep -q "FAIL"; then
+    echo "[ERROR] Failed to create P2P group."
+    echo "[INFO] Checking P2P device status..."
+    sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${IFACE} status
+    exit 1
+fi
 
 # Wait for the P2P interface to be created
-sleep 3
+echo "[INFO] Waiting for P2P interface to come up..."
+for i in $(seq 1 10); do
+    if ip link show ${P2P_IFACE} > /dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
 
 # Verify the P2P interface exists
 if ip link show ${P2P_IFACE} > /dev/null 2>&1; then
@@ -89,30 +109,30 @@ else
 fi
 
 # ============================================
-# Step 5: Assign static IP to P2P interface
+# Step 6: Assign static IP to P2P interface
 # ============================================
 echo "[INFO] Assigning static IP ${STATIC_IP} to ${P2P_IFACE}..."
 sudo ifconfig ${P2P_IFACE} ${STATIC_IP}
 
 # ============================================
-# Step 6: Enable P2P discovery
+# Step 7: Enable P2P discovery
 # ============================================
 echo "[INFO] Enabling P2P discovery..."
-sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${P2P_IFACE} p2p_find
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${P2P_IFACE} p2p_find
 
 # ============================================
-# Step 7: List discovered peers (optional)
+# Step 8: List discovered peers (optional)
 # ============================================
-sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${P2P_IFACE} p2p_peers
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${P2P_IFACE} p2p_peers
 
 # ============================================
-# Step 8: Enable WPS Push Button (accept connections)
+# Step 9: Enable WPS Push Button (accept connections)
 # ============================================
 echo "[INFO] Enabling WPS PBC for client connections..."
-sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${P2P_IFACE} wps_pbc
+sudo wpa_cli -p ${NM_WPA_CTRL_DIR} -i ${P2P_IFACE} wps_pbc
 
 # ============================================
-# Step 9: Start DHCP server
+# Step 10: Start DHCP server
 # ============================================
 echo "[INFO] Starting DHCP server..."
 sudo udhcpd Ubuntu22.04_conf/udhcpd.conf &
