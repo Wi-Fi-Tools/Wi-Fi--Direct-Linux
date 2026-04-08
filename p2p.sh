@@ -65,7 +65,7 @@ echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward > /dev/null
 sudo systemctl stop NetworkManager
 echo "[INFO] Starting dedicated wpa_supplicant for P2P..."
 sudo wpa_supplicant -i ${IFACE} \
-    -c Ubuntu22.04_conf/wpa_supplicant.conf \
+    -c /etc/wpa_supplicant/wpa_supplicant.conf \
     -D nl80211 \
     -C ${WPA_CTRL_DIR} \
     -B
@@ -116,7 +116,7 @@ sudo wpa_cli -p ${WPA_CTRL_DIR} -i ${P2P_IFACE} wps_pbc
 # Step 9: Start DHCP server
 # ============================================
 echo "[INFO] Starting DHCP server..."
-sudo udhcpd Ubuntu22.04_conf/udhcpd.conf &
+sudo udhcpd /etc/udhcpd.conf &
 
 echo ""
 echo "============================================"
